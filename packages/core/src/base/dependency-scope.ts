@@ -32,7 +32,7 @@ export interface ScopeRefOptions {
 /**
  * Marker interface for all dependency scopes managed by the package.
  */
-export interface DependencyScope {}
+export interface DependencyScope { }
 
 /**
  * App-wide scope that is initialized once and then lives for the entire app
@@ -140,6 +140,16 @@ export abstract class BaseFeatureScope implements FeatureScope {
   }
 
   /**
+   * Indicates whether `dispose()` has already been completed for this scope.
+   *
+   * Useful when a derived scope overrides `dispose()` and wants to keep its own
+   * cleanup idempotent before calling `super.dispose()`.
+   */
+  protected get disposed(): boolean {
+    return this.hasBeenDisposed;
+  }
+
+  /**
    * Subscribes this scope to another feature scope and returns the active
    * instance.
    *
@@ -168,46 +178,24 @@ export abstract class BaseFeatureScope implements FeatureScope {
   }
 
   /**
-   * Releases resources owned directly by this scope.
-   *
-   * Override this hook instead of `dispose()` when your scope owns timers,
-   * controllers, subscriptions, or other disposable resources.
-   */
-  protected onDispose(): void {}
-
-  /**
    * Releases resources owned by this scope and automatically detaches all
    * feature-scope bindings created through `bindWith(...)`.
+   *
+   * Derived scopes may override `dispose()` for their own cleanup, but must
+   * call `super.dispose()` so bound scopes are released.
    */
   public dispose(): void {
-    if (this.hasBeenDisposed) {
-      return;
-    }
+    if (this.hasBeenDisposed) return;
 
     this.hasBeenDisposed = true;
-
-    let disposeError: unknown;
-
-    try {
-      this.onDispose();
-    } catch (error) {
-      disposeError = error;
-    } finally {
-      this.unbindAll();
-    }
-
-    if (disposeError) {
-      throw disposeError;
-    }
+    this.unbindAll();
   }
 
   private rememberBoundScope<S extends FeatureScope>(
     scopeType: ScopeType<S>,
     options?: ScopeRefOptions,
   ): void {
-    if (this.hasBoundScope(scopeType, options)) {
-      return;
-    }
+    if (this.hasBoundScope(scopeType, options)) return;
 
     this.boundScopes.push({
       scopeType: scopeType as ScopeType<FeatureScope>,

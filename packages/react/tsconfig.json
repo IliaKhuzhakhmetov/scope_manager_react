@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "scope-manager-core": ["../core/src/index.ts"]
+    },
+    "types": ["vitest/globals", "node", "react", "react-dom"]
+  },
+  "include": ["src", "test", "vite.config.ts"]
+}

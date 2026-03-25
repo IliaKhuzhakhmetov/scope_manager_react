@@ -31,7 +31,10 @@ import type { ScopeResolver } from './base/scope-resolver';
 export class ScopeManager
   implements ScopeRegistry, ScopeResolver, ScopeObserver
 {
-  private static readonly internalInstance = new ScopeManager();
+  private static readonly sharedInstances = new WeakMap<
+    ScopeManagerClass<ScopeManager>,
+    ScopeManager
+  >();
 
   private readonly scopeFactories = new Map<
     ScopeType<FeatureScope>,
@@ -69,7 +72,7 @@ export class ScopeManager
    * into `<Scopes resolver={...}>` is usually easier to reason about in tests.
    */
   public static get instance(): ScopeManager {
-    return ScopeManager.internalInstance;
+    return this.getOrCreateSharedInstance();
   }
 
   /**
@@ -77,10 +80,10 @@ export class ScopeManager
    * scenarios where a shared singleton would be undesirable.
    */
   public static test(): ScopeManager {
-    return new ScopeManager();
+    return new this();
   }
 
-  private constructor() {}
+  public constructor() {}
 
   /**
    * Publishes the current subscriber graph when observability is enabled.
@@ -338,7 +341,26 @@ export class ScopeManager
     this.scopesState.setValue(cloneScopesSnapshot(this.scopes));
     this.subscribersState.setValue(cloneSubscribersSnapshot(this.subscribers));
   }
+
+  protected static getOrCreateSharedInstance<TManager extends ScopeManager>(
+    this: ScopeManagerClass<TManager>,
+  ): TManager {
+    const managerClass = this as unknown as ScopeManagerClass<ScopeManager>;
+    const existing = ScopeManager.sharedInstances.get(managerClass) as
+      | TManager
+      | undefined;
+
+    if (existing) {
+      return existing;
+    }
+
+    const created = new this();
+    ScopeManager.sharedInstances.set(managerClass, created);
+    return created;
+  }
 }
+
+type ScopeManagerClass<TManager extends ScopeManager> = new () => TManager;
 
 function cloneScopesSnapshot(
   scopes: Map<ScopeType<FeatureScope>, Map<ScopeInstanceTag, FeatureScope>>,

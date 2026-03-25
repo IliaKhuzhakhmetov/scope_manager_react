@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 
 import {
   BaseFeatureScope,
@@ -24,6 +24,14 @@ const featureAType = createScopeToken<TestFeatureAContract>('TestFeatureA');
 const featureBType = createScopeToken<TestFeatureBContract>('TestFeatureB');
 
 describe('ScopeManager', () => {
+  test('reuses the shared singleton per class and keeps subclass singletons isolated', () => {
+    expect(ScopeManager.instance).toBe(ScopeManager.instance);
+    expect(TestScopeManager.instance).toBe(TestScopeManager.instance);
+    expect(TestScopeManager.instance).toBeInstanceOf(TestScopeManager);
+    expect(TestScopeManager.instance).not.toBe(ScopeManager.instance);
+    expect(ScopeManager.test()).not.toBe(ScopeManager.test());
+  });
+
   test('throws if init was not called', () => {
     const manager = ScopeManager.test();
 
@@ -85,6 +93,50 @@ describe('ScopeManager', () => {
     manager.subscribeToScope(featureAType, subscriber);
 
     expect(manager.getScope(featureAType)).toBeInstanceOf(TestFeatureAScope);
+  });
+
+  test('throws when registering the same scope factory twice', async () => {
+    const manager = ScopeManager.test();
+    await manager.init(new RootBinding(testRootType, new TestRootScope()));
+
+    manager.registerScopeFactory(
+      featureAType,
+      (resolver) => new TestFeatureAScope(resolver),
+    );
+
+    expect(() =>
+      manager.registerScopeFactory(
+        featureAType,
+        (resolver) => new TestFeatureAScope(resolver),
+      ),
+    ).toThrow(/already registered/);
+  });
+
+  test('uses the anonymous fallback label in errors for constructor scope types', async () => {
+    const manager = ScopeManager.test();
+    await manager.init(new RootBinding(testRootType, new TestRootScope()));
+    const anonymousScopeType = class extends BaseFeatureScope {
+      public constructor(...args: unknown[]) {
+        super(args[0] as ScopeResolver);
+      }
+    };
+
+    Object.defineProperty(anonymousScopeType, 'name', {
+      configurable: true,
+      value: '',
+    });
+
+    manager.registerScopeFactory(
+      anonymousScopeType,
+      (resolver) => new anonymousScopeType(resolver),
+    );
+
+    expect(() =>
+      manager.registerScopeFactory(
+        anonymousScopeType,
+        (resolver) => new anonymousScopeType(resolver),
+      ),
+    ).toThrow(/\[anonymous scope type\]/);
   });
 
   test('registerScopeBinding registers a feature scope factory', async () => {
@@ -149,6 +201,31 @@ describe('ScopeManager', () => {
     expect(manager.getScope(featureAType)).toBeInstanceOf(TestFeatureAScope);
   });
 
+  test('does not create the same scope twice for duplicate subscriptions', async () => {
+    const manager = ScopeManager.test();
+    const factorySpy = vi.fn(
+      (resolver: ScopeResolver) => new TestFeatureAScope(resolver),
+    );
+    await manager.init(new RootBinding(testRootType, new TestRootScope()), {
+      featureBindings: [new ScopeBinding(featureAType, factorySpy)],
+    });
+
+    const subscriber = {};
+    manager.subscribeToScope(featureAType, subscriber);
+    manager.subscribeToScope(featureAType, subscriber);
+
+    expect(factorySpy).toHaveBeenCalledTimes(1);
+  });
+
+  test('throws when subscribing to a scope without a registered factory', async () => {
+    const manager = ScopeManager.test();
+    await manager.init(new RootBinding(testRootType, new TestRootScope()));
+
+    expect(() => manager.subscribeToScope(featureAType, {})).toThrow(
+      /No scope factory registered/,
+    );
+  });
+
   test('throws if a feature scope is requested before subscription', async () => {
     const manager = ScopeManager.test();
     await manager.init(new RootBinding(testRootType, new TestRootScope()), {
@@ -158,6 +235,21 @@ describe('ScopeManager', () => {
     });
 
     expect(() => manager.getScope(featureAType)).toThrow(/not created/);
+  });
+
+  test('resolves a tagged feature scope by tag', async () => {
+    const manager = ScopeManager.test();
+    await manager.init(new RootBinding(testRootType, new TestRootScope()), {
+      featureBindings: [
+        new ScopeBinding(featureAType, (resolver) => new TestFeatureAScope(resolver)),
+      ],
+    });
+
+    manager.subscribeToScope(featureAType, {}, { tag: 'room-a' });
+
+    expect(manager.getScope(featureAType, { tag: 'room-a' })).toBeInstanceOf(
+      TestFeatureAScope,
+    );
   });
 
   test('removes a subscriber after unsubscription', async () => {
@@ -178,6 +270,55 @@ describe('ScopeManager', () => {
     expect(manager.subscribersPublisher.getValue().size).toBe(0);
   });
 
+  test('ignores unsubscription for a subscriber that was never attached', async () => {
+    const manager = ScopeManager.test();
+    await manager.init(new RootBinding(testRootType, new TestRootScope()), {
+      featureBindings: [
+        new ScopeBinding(featureAType, (resolver) => new TestFeatureAScope(resolver)),
+      ],
+    });
+
+    const subscriber = {};
+    manager.subscribeToScope(featureAType, subscriber);
+    const scope = manager.getScope(featureAType);
+
+    expect(() =>
+      manager.unsubscribeFromScope(featureAType, {}),
+    ).not.toThrow();
+    expect(manager.getScope(featureAType)).toBe(scope);
+  });
+
+  test('ignores unsubscription when a scope type has no subscriber bucket', async () => {
+    const manager = ScopeManager.test();
+    await manager.init(new RootBinding(testRootType, new TestRootScope()), {
+      featureBindings: [
+        new ScopeBinding(featureAType, (resolver) => new TestFeatureAScope(resolver)),
+      ],
+    });
+
+    expect(() =>
+      manager.unsubscribeFromScope(featureAType, {}),
+    ).not.toThrow();
+  });
+
+  test('ignores unsubscription when the scope type exists under a different tag', async () => {
+    const manager = ScopeManager.test();
+    await manager.init(new RootBinding(testRootType, new TestRootScope()), {
+      featureBindings: [
+        new ScopeBinding(featureAType, (resolver) => new TestFeatureAScope(resolver)),
+      ],
+    });
+
+    manager.subscribeToScope(featureAType, {}, { tag: 'room-a' });
+
+    expect(() =>
+      manager.unsubscribeFromScope(featureAType, {}, { tag: 'room-b' }),
+    ).not.toThrow();
+    expect(
+      manager.getScope(featureAType, { tag: 'room-a' }),
+    ).toBeInstanceOf(TestFeatureAScope);
+  });
+
   test('throws if subscribing on behalf of ScopeManager itself', async () => {
     const manager = ScopeManager.test();
     await manager.init(new RootBinding(testRootType, new TestRootScope()), {
@@ -188,6 +329,17 @@ describe('ScopeManager', () => {
 
     expect(() => manager.subscribeToScope(featureAType, manager)).toThrow(
       /managed internally/,
+    );
+  });
+
+  test('returns the root scope and rejects tags for it', async () => {
+    const manager = ScopeManager.test();
+    const root = new TestRootScope();
+    await manager.init(new RootBinding(testRootType, root));
+
+    expect(manager.getScope(testRootType)).toBe(root);
+    expect(() => manager.getScope(testRootType, { tag: 'tag' })).toThrow(
+      /does not support tags/,
     );
   });
 
@@ -213,6 +365,46 @@ describe('ScopeManager', () => {
     expect(manager.scopesPublisher.getValue().size).toBe(1);
   });
 
+  test('returns early when observability mode is unchanged', async () => {
+    const manager = ScopeManager.test();
+    await manager.init(new RootBinding(testRootType, new TestRootScope()));
+
+    expect(() =>
+      manager.setObservability({ isObservable: true }),
+    ).not.toThrow();
+    expect(() =>
+      manager.setObservability({ isObservable: true }),
+    ).not.toThrow();
+  });
+
+  test('defaults to observable mode when NODE_ENV is missing', async () => {
+    const previousNodeEnv = process.env.NODE_ENV;
+    delete process.env.NODE_ENV;
+
+    try {
+      const manager = ScopeManager.test();
+      await manager.init(new RootBinding(testRootType, new TestRootScope()), {
+        featureBindings: [
+          new ScopeBinding(
+            featureAType,
+            (resolver) => new TestFeatureAScope(resolver),
+          ),
+        ],
+      });
+
+      manager.subscribeToScope(featureAType, {});
+
+      expect(manager.scopesPublisher.getValue().size).toBe(1);
+      expect(manager.subscribersPublisher.getValue().size).toBe(1);
+    } finally {
+      if (previousNodeEnv === undefined) {
+        delete process.env.NODE_ENV;
+      } else {
+        process.env.NODE_ENV = previousNodeEnv;
+      }
+    }
+  });
+
   test('disposes a scope after the last subscriber leaves', async () => {
     const manager = ScopeManager.test();
     await manager.init(new RootBinding(testRootType, new TestRootScope()), {
@@ -228,6 +420,50 @@ describe('ScopeManager', () => {
     manager.unsubscribeFromScope(featureAType, subscriber);
 
     expect(scope.isDisposed).toBe(true);
+  });
+
+  test('keeps a scope alive until the last subscriber leaves', async () => {
+    const manager = ScopeManager.test();
+    await manager.init(new RootBinding(testRootType, new TestRootScope()), {
+      featureBindings: [
+        new ScopeBinding(featureAType, (resolver) => new TestFeatureAScope(resolver)),
+      ],
+    });
+
+    const subscriberA = {};
+    const subscriberB = {};
+    manager.subscribeToScope(featureAType, subscriberA);
+    manager.subscribeToScope(featureAType, subscriberB);
+    const scope = manager.getScope(featureAType) as TestFeatureAScope;
+
+    manager.unsubscribeFromScope(featureAType, subscriberA);
+
+    expect(manager.getScope(featureAType)).toBe(scope);
+    expect(scope.isDisposed).toBe(false);
+
+    manager.unsubscribeFromScope(featureAType, subscriberB);
+
+    expect(scope.isDisposed).toBe(true);
+  });
+
+  test('dispose clears observability listeners without breaking scope cleanup', async () => {
+    const manager = ScopeManager.test();
+    await manager.init(new RootBinding(testRootType, new TestRootScope()), {
+      featureBindings: [
+        new ScopeBinding(featureAType, (resolver) => new TestFeatureAScope(resolver)),
+      ],
+    });
+    manager.setObservability({ isObservable: true });
+
+    const listener = vi.fn();
+    manager.scopesPublisher.subscribe(listener);
+    manager.subscribeToScope(featureAType, {});
+
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    manager.dispose();
+
+    expect(() => manager.scopesPublisher.setValue(new Map())).not.toThrow();
   });
 });
 
@@ -249,8 +485,13 @@ class TestFeatureAScope
     super(resolver);
   }
 
-  protected override onDispose(): void {
+  public override dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+
     this.isDisposed = true;
+    super.dispose();
   }
 }
 
@@ -262,3 +503,5 @@ class TestFeatureBScope
     super(resolver);
   }
 }
+
+class TestScopeManager extends ScopeManager {}

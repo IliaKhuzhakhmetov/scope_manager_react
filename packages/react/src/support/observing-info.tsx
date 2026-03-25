@@ -8,11 +8,11 @@ import type {
   DependencyScope,
   ScopeInstanceTag,
   ScopeType,
-} from '../base/dependency-scope';
+} from 'scope-manager-core';
 import type {
   ReadonlyPublisher,
   ScopeObserver,
-} from '../base/scope-observer';
+} from 'scope-manager-core';
 
 const sectionStyle: CSSProperties = {
   border: '1px solid #d9dde6',

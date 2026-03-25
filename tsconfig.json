@@ -14,8 +14,6 @@
     "resolveJsonModule": true,
     "isolatedModules": true,
     "jsx": "react-jsx",
-    "noEmit": true,
-    "types": ["vitest/globals", "node", "react", "react-dom"]
-  },
-  "include": ["src", "test", "vite.config.ts"]
+    "noEmit": true
+  }
 }

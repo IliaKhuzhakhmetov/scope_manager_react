@@ -332,6 +332,68 @@ describe('useFeatureScopes', () => {
 
     expect(unsubscribeSpy).toHaveBeenCalledTimes(2);
   });
+
+  test('resubscribes when a multi-scope binding changes while mounted', () => {
+    const profileScope = {
+      dispose: vi.fn(),
+      value: 'Grace',
+    } satisfies MockFeatureScope;
+    const primaryNotificationsScope = {
+      dispose: vi.fn(),
+      count: 8,
+    } satisfies SecondaryFeatureScope;
+    const secondaryNotificationsScope = {
+      dispose: vi.fn(),
+      count: 13,
+    } satisfies SecondaryFeatureScope;
+    const subscribeSpy = vi.fn();
+    const unsubscribeSpy = vi.fn();
+    const getScopeSpy = vi.fn(
+      (
+        scopeType: ScopeType<DependencyScope>,
+        options?: ScopeRefOptions,
+      ) => {
+        if (scopeType === mockFeatureScopeType) {
+          return profileScope;
+        }
+
+        return options?.tag === 'secondary'
+          ? secondaryNotificationsScope
+          : primaryNotificationsScope;
+      },
+    );
+    const resolver = createResolver({
+      subscribeSpy,
+      unsubscribeSpy,
+      getScopeSpy,
+    });
+
+    const { rerender } = render(
+      <Scopes resolver={resolver}>
+        <ReadDynamicFeatureScopes tag="primary" />
+      </Scopes>,
+    );
+
+    expect(screen.getByText('Grace / 8')).toBeInTheDocument();
+
+    rerender(
+      <Scopes resolver={resolver}>
+        <ReadDynamicFeatureScopes tag="secondary" />
+      </Scopes>,
+    );
+
+    expect(screen.getByText('Grace / 13')).toBeInTheDocument();
+    expect(unsubscribeSpy).toHaveBeenCalledWith(
+      secondaryFeatureScopeType,
+      expect.any(Object),
+      { tag: 'primary' },
+    );
+    expect(subscribeSpy).toHaveBeenCalledWith(
+      secondaryFeatureScopeType,
+      expect.any(Object),
+      { tag: 'secondary' },
+    );
+  });
 });
 
 describe('StrictMode safety', () => {
@@ -417,6 +479,15 @@ function ReadFeatureScopes() {
   const scopes = useFeatureScopes({
     profile: { scopeType: mockFeatureScopeType },
     notifications: { scopeType: secondaryFeatureScopeType, tag: 'primary' },
+  });
+
+  return <div>{scopes ? `${scopes.profile.value} / ${scopes.notifications.count}` : 'pending'}</div>;
+}
+
+function ReadDynamicFeatureScopes({ tag }: { readonly tag: string }) {
+  const scopes = useFeatureScopes({
+    profile: { scopeType: mockFeatureScopeType },
+    notifications: { scopeType: secondaryFeatureScopeType, tag },
   });
 
   return <div>{scopes ? `${scopes.profile.value} / ${scopes.notifications.count}` : 'pending'}</div>;

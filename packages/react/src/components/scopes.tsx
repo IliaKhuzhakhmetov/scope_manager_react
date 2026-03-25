@@ -1,6 +1,7 @@
 import {
   createContext,
   type PropsWithChildren,
+  useMemo,
   useContext,
   type ReactElement,
 } from 'react';
@@ -8,10 +9,15 @@ import {
 import type {
   DependencyScope,
   ScopeRefOptions,
+  ScopeResolver,
   ScopeType,
-} from '../base/dependency-scope';
-import type { ScopeResolver } from '../base/scope-resolver';
-import { ScopeManager } from '../scope-manager';
+} from 'scope-manager-core';
+
+import {
+  createReactScopeBridge,
+  type ReactScopeBridge,
+} from '../react-scope-bridge';
+import { ReactScopeManager } from '../react-scope-manager';
 
 /**
  * React context that carries the active scope resolver.
@@ -19,7 +25,7 @@ import { ScopeManager } from '../scope-manager';
  * The React integration layer is intended for client-only trees because
  * feature scope subscriptions rely on effects.
  */
-export const ScopesContext = createContext<ScopeResolver | null>(null);
+export const ScopesContext = createContext<ReactScopeBridge | null>(null);
 
 /**
  * Props for the `Scopes` provider.
@@ -28,10 +34,10 @@ export interface ScopesProps extends PropsWithChildren {
   /**
    * Resolver exposed to the subtree.
    *
-   * Defaults to `ScopeManager.instance`, but passing an explicit resolver keeps
-   * the tree more predictable in tests and isolated app setups.
+   * Defaults to `ReactScopeManager.instance`, but passing an explicit resolver
+   * keeps the tree more predictable in tests and isolated app setups.
    */
-  readonly resolver?: ScopeResolver;
+  readonly resolver?: ScopeResolver | ReactScopeBridge;
 }
 
 /**
@@ -43,10 +49,12 @@ export interface ScopesProps extends PropsWithChildren {
  */
 export function Scopes({
   children,
-  resolver = ScopeManager.instance,
+  resolver = ReactScopeManager.instance,
 }: ScopesProps): ReactElement {
+  const bridge = useMemo(() => createReactScopeBridge(resolver), [resolver]);
+
   return (
-    <ScopesContext.Provider value={resolver}>{children}</ScopesContext.Provider>
+    <ScopesContext.Provider value={bridge}>{children}</ScopesContext.Provider>
   );
 }
 
@@ -55,7 +63,7 @@ export function Scopes({
  *
  * Throws when called outside `<Scopes>`.
  */
-export function useScopes(): ScopeResolver {
+export function useScopes(): ReactScopeBridge {
   const resolver = useContext(ScopesContext);
 
   if (!resolver) {

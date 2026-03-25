@@ -24,6 +24,10 @@ const mockFeatureScopeType = createScopeToken<MockFeatureScope>(
 );
 
 describe('Scopes', () => {
+  test('useScopes throws outside the provider', () => {
+    expect(() => render(<ReadResolver />)).toThrow(/Scopes provider not found/);
+  });
+
   test('useScopes returns the resolver from context', () => {
     const resolver = createResolver();
 

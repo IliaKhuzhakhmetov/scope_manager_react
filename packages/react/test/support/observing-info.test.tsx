@@ -61,6 +61,32 @@ describe('ObservingInfo', () => {
     expect(screen.getAllByText('scope-tag')).toHaveLength(2);
     expect(screen.getByText('ScopeSub2')).toBeInTheDocument();
   });
+
+  test('shows constructor-based scope tokens using the class name', async () => {
+    const manager = ScopeManager.test();
+    await manager.init(new RootBinding(rootType, new TestRootScope()), {
+      featureBindings: [
+        new ScopeBinding(
+          ClassBasedFeatureScope,
+          (resolver) => new ClassBasedFeatureScope(resolver),
+        ),
+      ],
+    });
+    manager.setObservability({ isObservable: true });
+
+    const { rerender } = render(<ObservingInfo observer={manager} />);
+
+    act(() => {
+      manager.subscribeToScope(
+        ClassBasedFeatureScope,
+        'CtorSub' as unknown as object,
+      );
+    });
+    rerender(<ObservingInfo observer={manager} />);
+
+    expect(screen.getAllByText('ClassBasedFeatureScope')).toHaveLength(2);
+    expect(screen.getByText('CtorSub')).toBeInTheDocument();
+  });
 });
 
 class TestRootScope implements TestRootContract {
@@ -70,5 +96,14 @@ class TestRootScope implements TestRootContract {
 class TestFeatureScope extends BaseFeatureScope implements TestFeatureContract {
   public constructor(resolver: ScopeResolver) {
     super(resolver);
+  }
+}
+
+class ClassBasedFeatureScope
+  extends BaseFeatureScope
+  implements TestFeatureContract
+{
+  public constructor(...args: unknown[]) {
+    super(args[0] as ScopeResolver);
   }
 }

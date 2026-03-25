@@ -1,8 +1,8 @@
 import {
   BaseFeatureScope,
+  ReactScopeManager,
   RootBinding,
   ScopeBinding,
-  ScopeManager,
   createScopeToken,
   type FeatureScope,
   type RootScope,
@@ -75,7 +75,7 @@ export const sharedScopeType = createScopeToken<ISharedScope>('ISharedScope');
 
 export const roomScopeType = createScopeToken<IRoomScope>('IRoomScope');
 
-export const demoScopeManager = ScopeManager.instance;
+export const demoScopeManager = ReactScopeManager.instance;
 
 let didRegister = false;
 

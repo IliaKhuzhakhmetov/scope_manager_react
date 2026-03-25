@@ -2,7 +2,7 @@ import {
   type ReactElement,
   type ReactNode,
   useLayoutEffect,
-  useRef,
+  useMemo,
   useState,
 } from 'react';
 
@@ -11,7 +11,12 @@ import type {
   ScopeRefOptions,
   ScopeTag,
   ScopeType,
-} from '../base/dependency-scope';
+} from 'scope-manager-core';
+
+import type {
+  MultiScopeBindings,
+  ResolvedMultiScopes,
+} from '../react-scope-bridge';
 import { useScopes } from './scopes';
 
 /**
@@ -54,38 +59,6 @@ export interface TaggedScopeSubscriberProps<S extends FeatureScope>
 }
 
 /**
- * Configuration for a single scope inside `MultiScopeSubscriber` and
- * `useFeatureScopes(...)`.
- */
-export interface MultiScopeBinding<S extends FeatureScope = FeatureScope> {
-  /**
-   * Scope token to keep alive while the multi-subscriber is mounted.
-   */
-  readonly scopeType: ScopeType<S>;
-
-  /**
-   * Optional tag used to address a specific instance of the scope.
-   */
-  readonly tag?: ScopeTag;
-}
-
-/**
- * Named scope bindings accepted by `MultiScopeSubscriber` and
- * `useFeatureScopes(...)`.
- */
-export type MultiScopeBindings = Record<string, MultiScopeBinding<FeatureScope>>;
-
-/**
- * Resolved scope map returned from `useFeatureScopes(...)` and passed into the
- * `MultiScopeSubscriber` render function.
- */
-export type ResolvedMultiScopes<TBindings extends MultiScopeBindings> = {
-  [K in keyof TBindings]: TBindings[K] extends MultiScopeBinding<infer S>
-    ? S
-    : never;
-};
-
-/**
  * Props for a subscriber that keeps several feature scopes alive together.
  */
 export interface MultiScopeSubscriberProps<
@@ -116,42 +89,31 @@ export function useFeatureScope<S extends FeatureScope>(
   scopeType: ScopeType<S>,
   options?: FeatureScopeHookOptions,
 ): S | null {
-  const resolver = useScopes();
-  const subscriberRef = useRef<object>({});
   const tag = options?.tag;
-  const [readySnapshot, setReadySnapshot] = useState<{
-    readonly resolver: typeof resolver;
-    readonly scopeType: ScopeType<S>;
-    readonly tag?: ScopeTag;
-  } | null>(null);
+  const scopes = useScopes();
+  const handle = useMemo(
+    () => scopes.createScopeHandle(scopeType, createScopeRefOptions(tag)),
+    [scopes, scopeType, tag],
+  );
+  const [activeHandle, setActiveHandle] = useState<typeof handle | null>(null);
 
   useLayoutEffect(() => {
-    const subscriber = subscriberRef.current;
-    const scopeOptions = createScopeRefOptions(tag);
-    resolver.subscribeToScope(scopeType, subscriber, scopeOptions);
-
-    setReadySnapshot({
-      resolver,
-      scopeType,
-      tag,
-    });
+    handle.attach();
+    setActiveHandle(handle);
 
     return () => {
-      resolver.unsubscribeFromScope(scopeType, subscriber, scopeOptions);
+      setActiveHandle((currentHandle) =>
+        currentHandle === handle ? null : currentHandle,
+      );
+      handle.detach();
     };
-  }, [resolver, scopeType, tag]);
+  }, [handle]);
 
-  const isReady =
-    readySnapshot !== null &&
-    readySnapshot.resolver === resolver &&
-    readySnapshot.scopeType === scopeType &&
-    Object.is(readySnapshot.tag, tag);
-
-  if (!isReady) {
+  if (activeHandle !== handle) {
     return null;
   }
 
-  return resolver.getScope(scopeType, createScopeRefOptions(tag));
+  return handle.getScope();
 }
 
 /**
@@ -167,78 +129,39 @@ export function useFeatureScope<S extends FeatureScope>(
 export function useFeatureScopes<const TBindings extends MultiScopeBindings>(
   scopes: TBindings,
 ): ResolvedMultiScopes<TBindings> | null {
-  const resolver = useScopes();
-  const subscriberRef = useRef<object>({});
+  const scopeBridge = useScopes();
   const entries = Object.entries(scopes) as unknown as ScopeEntries<TBindings>;
   const dependencyList = entries.flatMap(([scopeName, binding]) => [
     scopeName,
     binding.scopeType,
     binding.tag,
   ]);
-  const [readySnapshot, setReadySnapshot] = useState<{
-    readonly entries: ReadonlyArray<{
-      readonly scopeName: PropertyKey;
-      readonly scopeType: ScopeType<FeatureScope>;
-      readonly tag?: ScopeTag;
-    }>;
-    readonly resolver: typeof resolver;
-  } | null>(null);
+  const handle = useMemo(
+    () => scopeBridge.createScopesHandle(scopes),
+    // The scope list is intentionally dynamic and keyed by runtime bindings
+    // instead of the object identity of `scopes`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [scopeBridge, ...dependencyList],
+  );
+  const [activeHandle, setActiveHandle] = useState<typeof handle | null>(null);
 
   useLayoutEffect(() => {
-    const subscriber = subscriberRef.current;
-
-    for (const [, binding] of entries) {
-      resolver.subscribeToScope(
-        binding.scopeType,
-        subscriber,
-        createScopeRefOptions(binding.tag),
-      );
-    }
-
-    // The hook intentionally becomes ready only after all subscriptions commit.
-    setReadySnapshot({
-      resolver,
-      entries: entries.map(([scopeName, binding]) => ({
-        scopeName,
-        scopeType: binding.scopeType,
-        tag: binding.tag,
-      })),
-    });
+    handle.attach();
+    setActiveHandle(handle);
 
     return () => {
-      for (let index = entries.length - 1; index >= 0; index -= 1) {
-        const [, binding] = entries[index];
-        resolver.unsubscribeFromScope(
-          binding.scopeType,
-          subscriber,
-          createScopeRefOptions(binding.tag),
-        );
-      }
+      setActiveHandle((currentHandle) =>
+        currentHandle === handle ? null : currentHandle,
+      );
+      handle.detach();
     };
-    // The scope list is intentionally dynamic and validated via runtime
-    // snapshot matching instead of static dependency analysis.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resolver, ...dependencyList]);
+  }, [handle]);
 
-  const isReady =
-    readySnapshot !== null &&
-    readySnapshot.resolver === resolver &&
-    isMatchingScopeEntries(readySnapshot.entries, entries);
-
-  if (!isReady) {
+  if (activeHandle !== handle) {
     return null;
   }
 
-  const resolvedScopes = {} as ResolvedMultiScopes<TBindings>;
-
-  for (const [scopeName, binding] of entries) {
-    resolvedScopes[scopeName] = resolver.getScope(
-      binding.scopeType,
-      createScopeRefOptions(binding.tag),
-    ) as ResolvedMultiScopes<TBindings>[typeof scopeName];
-  }
-
-  return resolvedScopes;
+  return handle.getScopes();
 }
 
 /**
@@ -307,27 +230,4 @@ function createScopeRefOptions(tag?: ScopeTag): ScopeRefOptions | undefined {
   }
 
   return { tag };
-}
-
-function isMatchingScopeEntries<TBindings extends MultiScopeBindings>(
-  snapshot: ReadonlyArray<{
-    readonly scopeName: PropertyKey;
-    readonly scopeType: ScopeType<FeatureScope>;
-    readonly tag?: ScopeTag;
-  }>,
-  entries: ScopeEntries<TBindings>,
-): boolean {
-  if (snapshot.length !== entries.length) {
-    return false;
-  }
-
-  return snapshot.every((snapshotEntry, index) => {
-    const [scopeName, binding] = entries[index];
-
-    return (
-      snapshotEntry.scopeName === scopeName &&
-      snapshotEntry.scopeType === binding.scopeType &&
-      Object.is(snapshotEntry.tag, binding.tag)
-    );
-  });
 }

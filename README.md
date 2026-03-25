@@ -1,30 +1,33 @@
-# scope-manager-react
+# scope-manager
+<!-- coverage-badge:start -->
+![Coverage](https://img.shields.io/badge/coverage-100%25-brightgreen)
+<!-- coverage-badge:end -->
 
-`scope-manager-react` is a lightweight lifecycle manager for dependency scopes in React applications. It helps group dependencies by lifetime, creates feature scopes on demand, and disposes them automatically when they are no longer needed.
+`scope-manager-react` helps organize dependencies by lifetime.
 
-# Overview
+Use it when:
 
-This package is useful when you want to separate dependencies into:
+- some dependencies should live for the whole app lifetime
+- some dependencies should exist only while a screen, route, modal, or tab is mounted
+- feature-specific dependencies should be created and disposed automatically
 
-- app-wide dependencies that should live for the whole application lifetime
-- feature-specific dependencies that should exist only while a screen, route, modal, or tab is mounted
+This repository contains two packages:
 
-The package does not force a particular architecture inside a scope. A scope can hold services, repositories, use cases, stores, coordinators, or any other objects you want to group by lifetime.
+- `scope-manager-core`: lifecycle engine without React
+- `scope-manager-react`: React integration with hooks, components, and `ReactScopeManager`
 
-The React integration layer is client-only. Feature scope subscriptions are established in React effects, so hooks such as `useFeatureScope(...)` and UI helpers such as `ScopeSubscriber` should be used only in client-rendered trees.
+For React apps, `scope-manager-react` is the usual entry point.
 
-# Core Concepts
+The React layer is client-only. Use hooks and subscriber components only in client-rendered trees.
 
-### DependencyScope
+# Lifecycle Model
 
-`DependencyScope` is a group of dependencies that share the same lifecycle. There are two kinds of scopes:
+There are two scope types:
 
-- `RootScope`: initialized once, lives for the whole app lifetime, and is never destroyed
-- `FeatureScope`: created on demand and destroyed when it is no longer needed
+- `RootScope`: initialized once and lives for the whole app lifetime
+- `FeatureScope`: created on first subscription and disposed automatically after the last subscriber leaves
 
-### Scope Tokens
-
-TypeScript interfaces do not exist at runtime, so each scope contract needs an explicit token created with `createScopeToken(...)`.
+If your scope contract is an interface, create a runtime token with `createScopeToken(...)`.
 
 ```ts
 // src/di/scope-tokens.ts
@@ -37,52 +40,27 @@ export const appScopeType = createScopeToken<IAppScope>('IAppScope');
 export const profileScopeType = createScopeToken<IProfileScope>('IProfileScope');
 ```
 
-### ScopeManager
+`ScopeManager` handles lifecycle in the core package. `ReactScopeManager` keeps the same rules and adds the React bridge.
 
-`ScopeManager` is the central class responsible for scope lifecycle.
+# Quick Start
 
-Rules are simple:
-
-- when the first subscriber for a feature scope appears, `ScopeManager` creates that scope
-- when the last subscriber disappears, `ScopeManager` calls `dispose()` and removes that scope
-
-# How To Use
+Most apps follow this order: define scopes, register them, wrap the app, then resolve scopes in UI.
 
 ### 1. Create RootScope
 
-Create a class that implements `RootScope`. It should hold app-wide dependencies.
+Put app-wide dependencies into one root scope.
 
 ```ts
 // src/di/app-scope.ts
 import type { RootScope } from 'scope-manager-react';
-
-export class ApiClient {
-  public async get(url: string): Promise<unknown> {
-    return fetch(url).then((response) => response.json());
-  }
-}
-
-export class SessionStore {
-  private token: string | null = null;
-
-  public setToken(token: string): void {
-    this.token = token;
-  }
-
-  public clear(): void {
-    this.token = null;
-  }
-}
+import { ApiClient } from '../shared/api-client';
 
 export interface IAppScope extends RootScope {
   readonly apiClient: ApiClient;
-  readonly sessionStore: SessionStore;
 }
 
 export class AppScope implements IAppScope {
-  public readonly apiClient = new ApiClient();
-
-  public readonly sessionStore = new SessionStore();
+  public readonly apiClient = {} as ApiClient;
 
   public async init(): Promise<void> {}
 }
@@ -90,7 +68,7 @@ export class AppScope implements IAppScope {
 
 ### 2. Create FeatureScope
 
-Create a class that implements `FeatureScope` for feature-specific dependencies.
+Put feature-specific dependencies into a feature scope.
 
 ```ts
 // src/features/profile/di/profile-scope.ts
@@ -100,51 +78,74 @@ import {
   type ScopeResolver,
 } from 'scope-manager-react';
 
+import { ProfileController } from '../controllers/profile-controller';
 import { appScopeType } from '../../../di/scope-tokens';
 
-export class LoadProfileUseCase {
-  public constructor(
-    private readonly apiClient: { get(url: string): Promise<unknown> },
-  ) {}
-
-  public execute(): Promise<unknown> {
-    return this.apiClient.get('/profile');
-  }
-}
-
 export interface IProfileScope extends FeatureScope {
-  readonly loadProfileUseCase: LoadProfileUseCase;
+  readonly controller: ProfileController;
 }
 
 export class ProfileScope extends BaseFeatureScope implements IProfileScope {
-  public readonly loadProfileUseCase: LoadProfileUseCase;
+  public readonly controller: ProfileController;
 
   public constructor(resolver: ScopeResolver) {
     super(resolver);
 
     const appScope = resolver.getScope(appScopeType);
-    this.loadProfileUseCase = new LoadProfileUseCase(appScope.apiClient);
+    this.controller = new ProfileController(appScope.apiClient);
   }
 }
 ```
 
-### 3. Initialize ScopeManager
+If a field should create a new instance on every access, use a getter:
 
-Before rendering the app, initialize `ScopeManager` with the root scope and register feature scopes.
+```ts
+// src/features/profile/di/profile-scope.ts
+import {
+  BaseFeatureScope,
+  type FeatureScope,
+  type ScopeResolver,
+} from 'scope-manager-react';
+
+import type { IAppScope } from '../../../di/app-scope';
+import { ProfileController } from '../controllers/profile-controller';
+import { appScopeType } from '../../../di/scope-tokens';
+
+export interface IProfileScope extends FeatureScope {
+  readonly controller: ProfileController;
+}
+
+export class ProfileScope extends BaseFeatureScope implements IProfileScope {
+  private readonly appScope: IAppScope;
+
+  public constructor(resolver: ScopeResolver) {
+    super(resolver);
+    this.appScope = resolver.getScope(appScopeType);
+  }
+
+  public get controller(): ProfileController {
+    return new ProfileController(this.appScope.apiClient);
+  }
+}
+```
+
+### 3. Register Scopes
+
+Initialize the root scope and register feature scope factories before rendering the app.
 
 ```ts
 // src/di/register-dependencies.ts
 import {
+  ReactScopeManager,
   RootBinding,
   ScopeBinding,
-  ScopeManager,
 } from 'scope-manager-react';
 
 import { AppScope } from './app-scope';
 import { appScopeType, profileScopeType } from './scope-tokens';
 import { ProfileScope } from '../features/profile/di/profile-scope';
 
-export const scopeManager = ScopeManager.instance;
+export const scopeManager = ReactScopeManager.instance;
 
 export async function registerDependencies(): Promise<void> {
   await scopeManager.init(
@@ -161,9 +162,9 @@ export async function registerDependencies(): Promise<void> {
 }
 ```
 
-### 4. Expose ScopeManager To React
+### 4. Provide ScopeManager To React
 
-Wrap your app with `Scopes`.
+Wrap the application with `Scopes`.
 
 ```tsx
 // src/main.tsx
@@ -186,34 +187,20 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
 );
 ```
 
-### React Hooks API
+### 5. Resolve Scopes In UI
 
-After `Scopes` is mounted, the preferred React API is hook-first:
+Use the hooks API in client-rendered React trees:
 
-- `useRootScope(token)` resolves an app-wide root scope without creating a subscription
-- `useFeatureScope(token, { tag })` subscribes to one feature scope for the mounted lifetime of the component
-- `useFeatureScopes({...})` subscribes to several feature scopes together and returns them as one object
+- `useRootScope(token)` resolves a root scope immediately
+- `useFeatureScope(token, { tag })` subscribes to one feature scope
+- `useFeatureScopes({...})` subscribes to several feature scopes at once
+- `ScopeSubscriber` subscribes to one feature scope with render props
+- `TaggedScopeSubscriber` subscribes to one tagged feature scope with render props
+- `MultiScopeSubscriber` subscribes to several feature scopes with render props
 
-```tsx
-import {
-  useFeatureScope,
-  useFeatureScopes,
-  useRootScope,
-} from 'scope-manager-react';
+`useFeatureScope(...)` and `useFeatureScopes(...)` return `null` on the first render, because the subscription is attached in an effect.
 
-const appScope = useRootScope(appScopeType);
-const profileScope = useFeatureScope(profileScopeType);
-const dashboardScopes = useFeatureScopes({
-  profile: { scopeType: profileScopeType },
-  notifications: { scopeType: notificationsScopeType },
-});
-```
-
-`useFeatureScope(...)` and `useFeatureScopes(...)` return `null` during the initial render before the effect subscribes to the scope.
-
-### 5. Resolve From UI
-
-`RootScope` does not require a subscription. Resolve it directly with `useRootScope(...)`.
+Resolve a root scope directly:
 
 ```tsx
 // src/app/header.tsx
@@ -224,11 +211,11 @@ import { appScopeType } from '../di/scope-tokens';
 export function Header() {
   const appScope = useRootScope(appScopeType);
 
-  return <UserMenu onLogout={() => appScope.sessionStore.clear()} />;
+  return <UserMenu onRefresh={() => appScope.apiClient.get('/me')} />;
 }
 ```
 
-Feature scopes should stay alive while the corresponding UI is mounted. For hook-based code, use `useFeatureScope(...)`.
+Resolve a feature scope while the UI is mounted:
 
 ```tsx
 // src/features/profile/ui/profile-screen.tsx
@@ -243,11 +230,11 @@ export function ProfileScreen() {
     return null;
   }
 
-  return <ProfileView loadProfile={scope.loadProfileUseCase.execute} />;
+  return <ProfileView controller={scope.controller} />;
 }
 ```
 
-If you prefer render props, `ScopeSubscriber` provides the same lifecycle behavior.
+The same feature scope can be resolved through a wrapper component:
 
 ```tsx
 // src/features/profile/ui/profile-screen.tsx
@@ -258,19 +245,55 @@ import { profileScopeType } from '../../../di/scope-tokens';
 export function ProfileScreen() {
   return (
     <ScopeSubscriber scopeType={profileScopeType}>
-      {(scope) => <ProfileView loadProfile={scope.loadProfileUseCase.execute} />}
+      {(scope) => <ProfileView controller={scope.controller} />}
     </ScopeSubscriber>
   );
 }
 ```
 
-# Working With Multiple Scopes
+If you work with tagged scope instances, use `tag` in the hook or `TaggedScopeSubscriber` in render-prop mode:
 
-There are three common cases.
+```tsx
+// src/features/chat/ui/chat-room.tsx
+import { useFeatureScope } from 'scope-manager-react';
 
-### Several Scopes In UI
+import { chatRoomScopeType } from '../../../di/scope-tokens';
 
-If one screen needs several feature scopes, prefer `useFeatureScopes(...)` or `MultiScopeSubscriber`. The hook is a good default for hook-based components.
+type ChatRoomProps = {
+  roomId: string;
+};
+
+export function ChatRoom({ roomId }: ChatRoomProps) {
+  const scope = useFeatureScope(chatRoomScopeType, { tag: roomId });
+
+  if (!scope) {
+    return null;
+  }
+
+  return <ChatRoomView scope={scope} />;
+}
+```
+
+```tsx
+// src/features/chat/ui/chat-room.tsx
+import { TaggedScopeSubscriber } from 'scope-manager-react';
+
+import { chatRoomScopeType } from '../../../di/scope-tokens';
+
+type ChatRoomProps = {
+  roomId: string;
+};
+
+export function ChatRoom({ roomId }: ChatRoomProps) {
+  return (
+    <TaggedScopeSubscriber scopeType={chatRoomScopeType} tag={roomId}>
+      {(scope) => <ChatRoomView scope={scope} />}
+    </TaggedScopeSubscriber>
+  );
+}
+```
+
+If one screen needs several scopes, use the hook or `MultiScopeSubscriber`:
 
 ```tsx
 // src/features/dashboard/ui/dashboard-screen.tsx
@@ -290,14 +313,12 @@ export function DashboardScreen() {
 
   return (
     <DashboardView
-      loadProfile={scopes.profile.loadProfileUseCase.execute}
-      loadNotifications={scopes.notifications.loadNotificationsUseCase.execute}
+      profileController={scopes.profile.controller}
+      notificationsController={scopes.notifications.controller}
     />
   );
 }
 ```
-
-`MultiScopeSubscriber` remains available when you prefer render props.
 
 ```tsx
 // src/features/dashboard/ui/dashboard-screen.tsx
@@ -315,8 +336,8 @@ export function DashboardScreen() {
     >
       {({ profile, notifications }) => (
         <DashboardView
-          loadProfile={profile.loadProfileUseCase.execute}
-          loadNotifications={notifications.loadNotificationsUseCase.execute}
+          profileController={profile.controller}
+          notificationsController={notifications.controller}
         />
       )}
     </MultiScopeSubscriber>
@@ -324,11 +345,11 @@ export function DashboardScreen() {
 }
 ```
 
-You can still nest `ScopeSubscriber` manually when you need conditional composition, but `MultiScopeSubscriber` is usually more readable for the common "screen needs several scopes" case.
+# Common Patterns
 
-### One FeatureScope Depends On Another FeatureScope
+### One FeatureScope Depends On Another
 
-If one feature scope internally depends on another feature scope, use `bindWith(...)` from `BaseFeatureScope`. Bound feature scopes are released automatically when the owning scope is disposed.
+Use `bindWith(...)` when one feature scope depends on another feature scope. Bound scopes are released automatically when the owner scope is disposed.
 
 ```ts
 // src/features/checkout/di/checkout-scope.ts
@@ -355,21 +376,34 @@ export class CheckoutScope extends BaseFeatureScope implements ICheckoutScope {
 }
 ```
 
-If a scope owns its own resources in addition to bound scopes, override `protected onDispose(): void`.
+### Cleanup In FeatureScope
+
+If a scope owns disposable resources, override `dispose()` and always call `super.dispose()`.
 
 ```ts
-export class UploadScope extends BaseFeatureScope implements IUploadScope {
-  private readonly controller = new AbortController();
+// src/features/upload/di/upload-scope.ts
+import {
+  BaseFeatureScope,
+  type FeatureScope,
+} from 'scope-manager-react';
 
-  protected override onDispose(): void {
+import { UploadController } from '../controllers/upload-controller';
+
+export interface IUploadScope extends FeatureScope {}
+
+export class UploadScope extends BaseFeatureScope implements IUploadScope {
+  private readonly controller = new UploadController();
+
+  public override dispose(): void {
     this.controller.abort();
+    super.dispose();
   }
 }
 ```
 
-### Several Instances Of The Same Scope
+### Several Instances Of The Same FeatureScope
 
-If you need several instances of the same scope type, use `tag`. Tags are limited to `string | number | symbol`.
+Use `tag` when you need several live instances of the same scope type. Tags support `string | number | symbol`.
 
 ```tsx
 // src/features/chat/ui/chat-room.tsx
@@ -394,7 +428,7 @@ export function ChatRoom({ roomId }: ChatRoomProps) {
 
 # Observability
 
-For debugging purposes, `ScopeManager` can publish information about active scopes and subscribers.
+`ScopeManager` can publish the list of active scopes and subscribers for debugging.
 
 Enable observability:
 
@@ -405,8 +439,8 @@ scopeManager.setObservability({ isObservable: true });
 
 Then use:
 
-- `subscribersPublisher` to observe current subscribers
-- `scopesPublisher` to observe current active scopes
+- `subscribersPublisher` to observe subscribers
+- `scopesPublisher` to observe active scopes
 - `ObservingInfo` to render a simple debug panel
 
 ```tsx
@@ -419,128 +453,3 @@ export function DebugPanel() {
   return <ObservingInfo observer={scopeManager} />;
 }
 ```
-
-# Example: Login
-
-Below is a concrete login example. The first file defines the feature scope and wires dependencies together. The second file shows how the screen uses that scope.
-
-```ts
-// src/features/login/di/login-scope.ts
-import {
-  BaseFeatureScope,
-  type FeatureScope,
-  type ScopeResolver,
-} from 'scope-manager-react';
-
-import type { AuthApi, SessionStore } from '../../../di/app-scope';
-import { appScopeType } from '../../../di/scope-tokens';
-
-export class LoginUseCase {
-  public constructor(
-    private readonly authApi: AuthApi,
-    private readonly sessionStore: SessionStore,
-  ) {}
-
-  public async execute(email: string, password: string): Promise<void> {
-    const token = await this.authApi.login(email, password);
-    this.sessionStore.setToken(token);
-  }
-}
-
-export interface ILoginScope extends FeatureScope {
-  readonly loginUseCase: LoginUseCase;
-}
-
-export class LoginScope extends BaseFeatureScope implements ILoginScope {
-  public readonly loginUseCase: LoginUseCase;
-
-  public constructor(resolver: ScopeResolver) {
-    super(resolver);
-
-    const appScope = resolver.getScope(appScopeType);
-    this.loginUseCase = new LoginUseCase(
-      appScope.authApi,
-      appScope.sessionStore,
-    );
-  }
-}
-```
-
-```tsx
-// src/features/login/ui/login-screen.tsx
-import { useState } from 'react';
-
-import { useFeatureScope } from 'scope-manager-react';
-
-import { loginScopeType } from '../../../di/scope-tokens';
-
-type LoginScreenProps = {
-  onSuccess(): void;
-};
-
-export function LoginScreen({ onSuccess }: LoginScreenProps) {
-  const [email, setEmail] = useState('demo@site.com');
-  const [password, setPassword] = useState('123456');
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const scope = useFeatureScope(loginScopeType);
-
-  if (!scope) {
-    return null;
-  }
-
-  return (
-    <form
-      onSubmit={async (event) => {
-        event.preventDefault();
-        setIsSubmitting(true);
-
-        try {
-          await scope.loginUseCase.execute(email, password);
-          onSuccess();
-        } finally {
-          setIsSubmitting(false);
-        }
-      }}
-    >
-      <input value={email} onChange={(e) => setEmail(e.target.value)} />
-      <input
-        type="password"
-        value={password}
-        onChange={(e) => setPassword(e.target.value)}
-      />
-      <button type="submit" disabled={isSubmitting}>
-        {isSubmitting ? 'Signing in...' : 'Sign in'}
-      </button>
-    </form>
-  );
-}
-```
-
-```tsx
-// src/app/app.tsx
-import { useState } from 'react';
-
-import { LoginScreen } from '../features/login/ui/login-screen';
-
-function HomeScreen() {
-  return <h1>You are logged in</h1>;
-}
-
-export function App() {
-  const [isLoggedIn, setIsLoggedIn] = useState(false);
-
-  return isLoggedIn ? (
-    <HomeScreen />
-  ) : (
-    <LoginScreen onSuccess={() => setIsLoggedIn(true)} />
-  );
-}
-```
-
-# Notes
-
-- TypeScript cannot recover generic interface types at runtime, so this package uses explicit scope tokens
-- `registerScopeBinding()` is the preferred way to register feature scopes
-- `useRootScope()`, `useFeatureScope()`, and `useFeatureScopes()` are the preferred React hooks
-- `ScopeSubscriber` and `MultiScopeSubscriber` remain available as render-prop wrappers around the same lifecycle
-- `bindWith()` subscriptions are cleaned up automatically by `BaseFeatureScope`
